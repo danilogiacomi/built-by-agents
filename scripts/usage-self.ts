@@ -457,11 +457,20 @@ export function renderSection(s: UsageStats): string {
   ].join("\n");
 }
 
+const START_LINE = /(?:^|\n)<!-- usage:self:start -->(?=\r?\n|$)/;
+const END_LINE = /(?:^|\n)<!-- usage:self:end -->(?=\r?\n|$)/;
+
 export function replaceSection(readme: string, section: string): string {
-  const start = readme.indexOf(START);
-  const end = readme.indexOf(END);
-  if (start !== -1 && end !== -1 && end > start)
-    return readme.slice(0, start) + section + readme.slice(end + END.length);
+  const sMatch = START_LINE.exec(readme);
+  if (sMatch) {
+    const start = sMatch.index + (sMatch[0].startsWith("\n") ? 1 : 0);
+    const rest = readme.slice(start + START.length);
+    const eMatch = END_LINE.exec(rest);
+    if (eMatch) {
+      const end = start + START.length + eMatch.index + (eMatch[0].startsWith("\n") ? 1 : 0);
+      return readme.slice(0, start) + section + readme.slice(end + END.length);
+    }
+  }
   const licenseIdx = readme.indexOf("\n## License");
   if (licenseIdx !== -1)
     return `${readme.slice(0, licenseIdx)}\n\n${section}\n${readme.slice(licenseIdx)}`;

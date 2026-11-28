@@ -129,6 +129,23 @@ describe("characterization: existing aggregators & section replacement", () => {
     const updated = replaceSection(inserted, `${START}\nNEWER\n${END}`);
     expect(updated).toContain(`${START}\nNEWER\n${END}`);
     expect(updated).not.toContain("NEW\n");
+
+    // Inline backtick documentation of markers in prose must NOT be treated as the marker block
+    const withInlineDocs = [
+      "# Built by agents",
+      "",
+      `- Markers (\`${START}\` … \`${END}\`) in prose.`,
+      "",
+      START,
+      "OLD BLOCK",
+      END,
+      "",
+      "## License",
+    ].join("\n");
+    const replaced = replaceSection(withInlineDocs, `${START}\nFRESH BLOCK\n${END}`);
+    expect(replaced).toContain(`- Markers (\`${START}\` … \`${END}\`) in prose.`);
+    expect(replaced).toContain(`${START}\nFRESH BLOCK\n${END}`);
+    expect(replaced).not.toContain("OLD BLOCK");
   });
 
   test("mergeStats combines 3+ sources, deduplicates models/agents, and computes dates", () => {
@@ -440,5 +457,37 @@ describe("Antigravity log aggregation & workspace SQLite discovery", () => {
       lastDate: "2026-11-28",
     });
     expect(rendered).toContain("(Claude Code, Codex, Gemini CLI, and Antigravity)");
+  });
+});
+
+describe("plugin packaging", () => {
+  test("Claude, Antigravity, and Gemini CLI manifests exist, parse, and share version 0.2.0", async () => {
+    const marketplace = JSON.parse(
+      await Bun.file(join(REPO_ROOT, ".claude-plugin/marketplace.json")).text(),
+    ) as { plugins: Array<{ name: string; version: string }> };
+    expect(marketplace.plugins[0]?.name).toBe("built-by-agents");
+    expect(marketplace.plugins[0]?.version).toBe("0.2.0");
+
+    for (const rel of [
+      "plugins/built-by-agents/.claude-plugin/plugin.json",
+      "plugins/built-by-agents/plugin.json",
+      "plugins/built-by-agents/gemini-extension.json",
+      "gemini-extension.json",
+    ]) {
+      const manifest = JSON.parse(await Bun.file(join(REPO_ROOT, rel)).text()) as {
+        name: string;
+        version: string;
+      };
+      expect(manifest.name).toBe("built-by-agents");
+      expect(manifest.version).toBe("0.2.0");
+    }
+  });
+
+  test("root skills symlink resolves to plugins/built-by-agents/skills", async () => {
+    const viaRoot = await Bun.file(join(REPO_ROOT, "skills/built-by-agents/SKILL.md")).text();
+    const canonical = await Bun.file(
+      join(REPO_ROOT, "plugins/built-by-agents/skills/built-by-agents/SKILL.md"),
+    ).text();
+    expect(viaRoot).toBe(canonical);
   });
 });

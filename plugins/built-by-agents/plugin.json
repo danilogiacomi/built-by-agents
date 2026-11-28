@@ -1,0 +1,9 @@
+{
+  "name": "built-by-agents",
+  "displayName": "Built by Agents",
+  "version": "0.2.0",
+  "description": "Scaffold a self-updating 'Built by agents' README section into any repo from local Claude Code, Codex, Gemini CLI, and Antigravity logs.",
+  "author": { "name": "Danilo Giacomi", "url": "https://github.com/danilogiacomi" },
+  "homepage": "https://github.com/danilogiacomi/built-by-agents",
+  "repository": "https://github.com/danilogiacomi/built-by-agents"
+}

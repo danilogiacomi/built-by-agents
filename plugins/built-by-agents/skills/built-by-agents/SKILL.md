@@ -2,10 +2,10 @@
 name: built-by-agents
 description: >
   Scaffold a self-updating "Built by agents" section into a repo's README. Installs a Bun
-  generator that reads local Claude Code / Codex agent logs, a git pre-commit hook that
-  keeps the section fresh, and the README markers. Use when the user wants to show their
-  repo's agent-development footprint (tokens, time, turns) in the README, or mentions
-  "Built by agents".
+  generator that reads local Claude Code, Codex, Gemini CLI, and Antigravity agent logs, a
+  git pre-commit hook that keeps the section fresh, and the README markers. Use when the
+  user wants to show their repo's agent-development footprint (tokens, time, turns) in the
+  README, or mentions "Built by agents".
 ---
 
 # Built by agents
@@ -21,14 +21,16 @@ This skill only **scaffolds files and reports** the one enable step. It never ru
 
 Two files ship with this skill, in its `assets/` directory:
 
-- `usage-self.ts` — the Bun generator (Bun-only; uses `Bun.Glob`/`Bun.file`/`Bun.write`).
+- `usage-self.ts` — the Bun generator (Bun-only; uses `Bun.Glob`/`Bun.file`/`Bun.write`/`bun:sqlite`).
 - `pre-commit` — the git hook (POSIX sh; bun-guarded, never blocks a commit).
 
 Resolve the assets directory before copying. Try, in order:
 
-1. `$CLAUDE_PLUGIN_ROOT/skills/built-by-agents/assets` if `$CLAUDE_PLUGIN_ROOT` is set.
-2. Otherwise find it under the plugin cache:
-   `find ~/.claude/plugins -type d -path '*built-by-agents/skills/built-by-agents/assets' | head -1`
+1. `./assets` next to this `SKILL.md` file itself (the directory containing the `SKILL.md`
+   you just loaded — works across Antigravity, Gemini CLI, Codex, and Claude Code).
+2. `$CLAUDE_PLUGIN_ROOT/skills/built-by-agents/assets` if `$CLAUDE_PLUGIN_ROOT` is set.
+3. Otherwise search standard plugin/extension directories:
+   `find ~/.gemini/config/plugins ~/.gemini/extensions ~/.claude/plugins -type d -path '*built-by-agents/skills/built-by-agents/assets' 2>/dev/null | head -1`
 
 ## Procedure
 
@@ -60,8 +62,8 @@ Do these in order, in the target repo's root (the current working directory).
    - If `bun` is not installed, report that and skip this step (the markers will be created
      on the first run once bun is available).
    - If the script prints "no local agent logs for this repo", report that honestly — the
-     section will populate once this repo has Claude Code / Codex activity. Do not claim a
-     section was generated when it wasn't.
+     section will populate once this repo has Claude Code, Codex, Gemini CLI, or
+     Antigravity activity. Do not claim a section was generated when it wasn't.
 
 6. **Print the enable step — do NOT run it.** Tell the user to enable the hook with:
 
@@ -85,8 +87,13 @@ Do these in order, in the target repo's root (the current working directory).
 
 - **Idempotent.** Re-running detects existing files and the README markers and skips or
   asks rather than duplicating.
-- **What the generator reads.** Claude Code transcripts at
-  `~/.claude/projects/<encoded-cwd>/*.jsonl` and Codex rollouts under `$CODEX_HOME`/`~/.codex`
-  whose `session_meta.cwd` matches this repo. It is read-only against those logs.
+- **What the generator reads.**
+  - Claude Code transcripts at `~/.claude/projects/<encoded-cwd>/*.jsonl`
+  - Codex rollouts under `$CODEX_HOME`/`~/.codex` whose `session_meta.cwd` matches this repo
+  - Gemini CLI sessions under `$GEMINI_CLI_HOME`/`~/.gemini/tmp/<project>/chats/` matched via
+    `projects.json`, `.project_root`, or `sha256(repoPath)`
+  - Antigravity transcripts under `$ANTIGRAVITY_APP_DATA_DIR`/`~/.gemini/antigravity/brain/<id>/`
+    matched read-only via `conversation_summaries.db`
+  It is strictly read-only against all logs and databases.
 - **Safe in CI / fresh clones.** With no local logs the generator leaves `README.md`
   untouched and the hook exits 0, so it never blocks a commit.

@@ -1,13 +1,13 @@
 {
   "name": "agent-readme-tools",
-  "description": "Claude Code plugins for agent-aware README tooling.",
+  "description": "Coding-agent plugins for agent-aware README tooling.",
   "owner": { "name": "Danilo Giacomi", "email": "danilogiacomi@gmail.com" },
   "plugins": [
     {
       "name": "built-by-agents",
       "source": "./plugins/built-by-agents",
-      "description": "Scaffold a self-updating 'Built by agents' README section into any repo.",
-      "version": "0.1.0",
+      "description": "Scaffold a self-updating 'Built by agents' README section into any repo from local Claude Code, Codex, Gemini CLI, and Antigravity logs.",
+      "version": "0.2.0",
       "author": { "name": "Danilo Giacomi" }
     }
   ]
