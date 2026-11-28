@@ -30,7 +30,7 @@ Resolve the assets directory before copying. Try, in order:
    you just loaded — works across Antigravity, Gemini CLI, Codex, and Claude Code).
 2. `$CLAUDE_PLUGIN_ROOT/skills/built-by-agents/assets` if `$CLAUDE_PLUGIN_ROOT` is set.
 3. Otherwise search standard plugin/extension directories:
-   `find ~/.gemini/config/plugins ~/.gemini/extensions ~/.claude/plugins -type d -path '*built-by-agents/skills/built-by-agents/assets' 2>/dev/null | head -1`
+   `find -L ~/.gemini/config/plugins ~/.gemini/extensions ~/.claude/plugins -type d -path '*built-by-agents/skills/built-by-agents/assets' 2>/dev/null | head -1`
 
 ## Procedure
 

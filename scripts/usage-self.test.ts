@@ -296,6 +296,39 @@ describe("Gemini CLI log aggregation & project discovery", () => {
     expect(stats.models).toEqual(["gemini-2.5-flash"]);
   });
 
+  test("aggregateGemini applies $patch updates to toolCalls and tokens", () => {
+    const hash = geminiProjectHash("/repo/demo");
+    const jsonl = [
+      JSON.stringify({ sessionId: "s3", projectHash: hash }),
+      JSON.stringify({
+        id: "m1",
+        type: "gemini",
+        timestamp: "2026-11-28T07:10:00Z",
+        model: "gemini-2.5-pro",
+        tokens: null,
+      }),
+      JSON.stringify({
+        $patch: {
+          id: "m1",
+          tokens: { input: 400, output: 80, cached: 100, thoughts: 20, tool: 10, total: 510 },
+        },
+      }),
+      JSON.stringify({
+        $patch: {
+          updates: [{ id: "m1", toolCalls: [{ id: "tc1" }, { id: "tc2" }, { id: "tc3" }] }],
+        },
+      }),
+    ].join("\n");
+
+    const { stats } = aggregateGemini([jsonl], hash);
+    expect(stats.assistantTurns).toBe(1);
+    expect(stats.toolCalls).toBe(3);
+    expect(stats.inputTokens).toBe(310);
+    expect(stats.outputTokens).toBe(100);
+    expect(stats.cacheRead).toBe(100);
+    expect(stats.totalTokens).toBe(510);
+  });
+
   test("aggregateGemini handles tokens: null and clamps cached > input at 0", () => {
     const nullOnly = JSON.stringify({
       messages: [{ id: "m1", type: "gemini", timestamp: "2026-11-28T07:00:00Z", tokens: null }],
@@ -440,6 +473,30 @@ describe("Antigravity log aggregation & workspace SQLite discovery", () => {
     }
   });
 
+  test("antigravityConversationIds continues matching valid URIs after a malformed URI in workspace_uris", async () => {
+    const root = await mkdtemp(join(tmpdir(), "bba-agy-multi-"));
+    try {
+      const dbPath = join(root, "conversation_summaries.db");
+      const db = new Database(dbPath);
+      db.run(`
+        CREATE TABLE conversation_summaries (
+          conversation_id text PRIMARY KEY,
+          workspace_uris text NOT NULL,
+          parent_conversation_id text NOT NULL DEFAULT ""
+        );
+      `);
+      db.run(
+        `INSERT INTO conversation_summaries VALUES
+          ('multi-1', '["file://remote-host/share", "file:///tmp/my%20repo"]', '');`,
+      );
+      db.close();
+
+      expect(await antigravityConversationIds(dbPath, "/tmp/my repo")).toEqual(["multi-1"]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   test("renderSection names all four supported agents", () => {
     const rendered = renderSection({
       totalTokens: 1000,
@@ -489,5 +546,18 @@ describe("plugin packaging", () => {
       join(REPO_ROOT, "plugins/built-by-agents/skills/built-by-agents/SKILL.md"),
     ).text();
     expect(viaRoot).toBe(canonical);
+  });
+
+  test("SKILL.md fallback find command uses -L so symlinked extensions resolve assets", async () => {
+    const skillMd = await Bun.file(
+      join(REPO_ROOT, "plugins/built-by-agents/skills/built-by-agents/SKILL.md"),
+    ).text();
+    expect(skillMd).toContain("find -L ");
+  });
+
+  test("CLAUDE.md symlink resolves to AGENTS.md", async () => {
+    const claudeMd = await Bun.file(join(REPO_ROOT, "CLAUDE.md")).text();
+    const agentsMd = await Bun.file(join(REPO_ROOT, "AGENTS.md")).text();
+    expect(claudeMd).toBe(agentsMd);
   });
 });

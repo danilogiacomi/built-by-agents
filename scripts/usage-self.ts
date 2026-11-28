@@ -279,6 +279,30 @@ export function aggregateGemini(
     let sessionHash: string | undefined;
     const sessionTs: number[] = [];
     const messagesMap = new Map<string, Record<string, unknown>>();
+    const applyPatchItem = (item: Record<string, unknown>) => {
+      if (typeof item.id !== "string") return;
+      const existing = messagesMap.get(item.id);
+      if (!existing) return;
+      for (const k of ["tokens", "model", "timestamp"] as const) {
+        if (k in item && item[k] !== undefined) existing[k] = item[k];
+      }
+      if (Array.isArray(item.toolCalls)) {
+        if (!Array.isArray(existing.toolCalls)) {
+          existing.toolCalls = item.toolCalls;
+        } else {
+          const byId = new Map<string, Record<string, unknown>>();
+          for (const tc of existing.toolCalls as Array<Record<string, unknown>>) {
+            if (tc && typeof tc.id === "string") byId.set(tc.id, tc);
+          }
+          for (const tc of item.toolCalls as Array<Record<string, unknown>>) {
+            if (tc && typeof tc.id === "string")
+              byId.set(tc.id, { ...(byId.get(tc.id) ?? {}), ...tc });
+            else if (tc && typeof tc === "object") (existing.toolCalls as unknown[]).push(tc);
+          }
+          if (byId.size > 0) existing.toolCalls = [...byId.values()];
+        }
+      }
+    };
     for (const o of parseJsonLines(trimmed)) {
       pushIsoTs(sessionTs, o.startTime);
       pushIsoTs(sessionTs, o.lastUpdated);
@@ -294,6 +318,12 @@ export function aggregateGemini(
         else messagesMap.clear();
       } else if (o.$patch && typeof o.$patch === "object") {
         const patch = o.$patch as Record<string, unknown>;
+        applyPatchItem(patch);
+        if (Array.isArray(patch.updates)) {
+          for (const u of patch.updates) {
+            if (u && typeof u === "object") applyPatchItem(u as Record<string, unknown>);
+          }
+        }
         if (Array.isArray(patch.removeIds)) {
           for (const id of patch.removeIds) if (typeof id === "string") messagesMap.delete(id);
         }
@@ -343,8 +373,10 @@ export async function antigravityConversationIds(
           if (!Array.isArray(uris)) continue;
           for (const u of uris) {
             if (typeof u !== "string") continue;
-            const fsPath = u.startsWith("file://") ? fileURLToPath(u) : u;
-            if (normalizeRepoPath(fsPath) === target) matched.add(id);
+            try {
+              const fsPath = u.startsWith("file://") ? fileURLToPath(u) : u;
+              if (normalizeRepoPath(fsPath) === target) matched.add(id);
+            } catch {}
           }
         } catch {}
       }

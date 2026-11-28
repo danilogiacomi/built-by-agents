@@ -42,6 +42,8 @@ agy plugin validate plugins/built-by-agents
 
 ```
 .claude-plugin/marketplace.json          # Claude Code marketplace catalog
+AGENTS.md                                # canonical agent instructions
+CLAUDE.md -> AGENTS.md                   # Claude Code instruction bridge
 gemini-extension.json                    # Gemini CLI extension manifest (repo root)
 skills -> plugins/built-by-agents/skills # root skill symlink for Gemini CLI URL installs
 plugins/built-by-agents/

@@ -94,11 +94,11 @@ on the machine that generated this section.
 
 | Metric | Value |
 |---|---|
-| **Total tokens** | **9.2M** |
-| Token breakdown | 90.2K output · 395.5K input · 0 cache-write · 8.7M cache-read |
-| Agent time | ~31m active (31m wall-clock) |
-| Turns | 61 assistant turns · 125 tool calls |
-| Agents / models | Antigravity — gemini-4-carbon-medium |
+| **Total tokens** | **14.1M** |
+| Token breakdown | 136.7K output · 1.2M input · 0 cache-write · 12.7M cache-read |
+| Agent time | ~38m active (38m wall-clock) |
+| Turns | 94 assistant turns · 192 tool calls |
+| Agents / models | Antigravity — gemini-4-carbon-medium, gemini-4-hydrogen-tiered-xhigh |
 | As of | 2026-11-28 |
 
 > 💡 Most of those tokens are *cache reads* — re-reading the growing conversation each
