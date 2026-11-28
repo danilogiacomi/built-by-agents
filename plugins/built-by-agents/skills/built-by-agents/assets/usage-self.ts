@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 // Regenerate the "Built by agents" section of README.md from this repo's own
-// local agent logs (Claude Code transcripts + Codex rollouts whose cwd matches).
+// local agent logs (Claude Code, Codex, Gemini CLI, and Antigravity).
 //
 //   bun run usage:self      # or: bun run scripts/usage-self.ts
 //
@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 export const START = "<!-- usage:self:start -->";
 export const END = "<!-- usage:self:end -->";
@@ -31,6 +32,15 @@ export interface UsageStats {
   firstDate?: string;
   lastDate?: string;
 }
+
+const NUMERIC_KEYS = [
+  "inputTokens",
+  "outputTokens",
+  "cacheCreation",
+  "cacheRead",
+  "assistantTurns",
+  "toolCalls",
+] as const;
 
 function empty(): UsageStats {
   return {
@@ -77,19 +87,40 @@ function timeSpans(tsMs: number[]): { activeSeconds: number; wallSeconds: number
   let prev = sorted[0] as number;
   for (let i = 1; i < sorted.length; i++) {
     const cur = sorted[i] as number;
-    const gap = cur - prev;
-    if (gap < 300_000) active += gap;
+    if (cur - prev < 300_000) active += cur - prev;
     prev = cur;
   }
-  const first = sorted[0] as number;
-  const last = sorted[sorted.length - 1] as number;
-  return { activeSeconds: active / 1000, wallSeconds: (last - first) / 1000 };
+  return {
+    activeSeconds: active / 1000,
+    wallSeconds: ((sorted[sorted.length - 1] as number) - (sorted[0] as number)) / 1000,
+  };
 }
 
 function pushIsoTs(target: number[], val: unknown): void {
   if (typeof val !== "string") return;
   const ms = Date.parse(val);
   if (!Number.isNaN(ms)) target.push(ms);
+}
+
+function* parseJsonLines(text: string): Generator<Record<string, unknown>> {
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const parsed = JSON.parse(line);
+      if (parsed && typeof parsed === "object") yield parsed as Record<string, unknown>;
+    } catch {}
+  }
+}
+
+function normalizeRepoPath(p: string): string {
+  return p.replace(/\/+$/, "") || "/";
+}
+
+function finalize(stats: UsageStats, models: Set<string>, agent: string, matched = true): void {
+  stats.totalTokens =
+    stats.inputTokens + stats.outputTokens + stats.cacheCreation + stats.cacheRead;
+  stats.models = [...models];
+  if (matched && stats.totalTokens > 0) stats.agents.push(agent);
 }
 
 // --- Claude Code transcripts ---
@@ -99,17 +130,9 @@ export function aggregateClaude(contents: string[]): { stats: UsageStats; tsMs: 
   const tsMs: number[] = [];
   const models = new Set<string>();
   for (const text of contents) {
-    for (const line of text.split("\n")) {
-      if (!line.trim()) continue;
-      let o: Record<string, unknown>;
-      try {
-        o = JSON.parse(line);
-      } catch {
-        continue;
-      }
+    for (const o of parseJsonLines(text)) {
       pushIsoTs(tsMs, o.timestamp);
       const msg = o.message as Record<string, unknown> | undefined;
-      if (o.type === "user") continue;
       if (o.type === "assistant" && msg && typeof msg === "object") {
         stats.assistantTurns++;
         const u = msg.usage as Record<string, number> | undefined;
@@ -119,11 +142,9 @@ export function aggregateClaude(contents: string[]): { stats: UsageStats; tsMs: 
           stats.cacheCreation += u.cache_creation_input_tokens ?? 0;
           stats.cacheRead += u.cache_read_input_tokens ?? 0;
         }
-        const model = msg.model;
-        if (typeof model === "string" && model !== "<synthetic>") models.add(model);
-        const content = msg.content;
-        if (Array.isArray(content)) {
-          for (const c of content) {
+        if (typeof msg.model === "string" && msg.model !== "<synthetic>") models.add(msg.model);
+        if (Array.isArray(msg.content)) {
+          for (const c of msg.content) {
             if (c && typeof c === "object" && (c as { type?: string }).type === "tool_use")
               stats.toolCalls++;
           }
@@ -131,10 +152,7 @@ export function aggregateClaude(contents: string[]): { stats: UsageStats; tsMs: 
       }
     }
   }
-  stats.totalTokens =
-    stats.inputTokens + stats.outputTokens + stats.cacheCreation + stats.cacheRead;
-  stats.models = [...models];
-  if (stats.totalTokens > 0) stats.agents.push("Claude Code");
+  finalize(stats, models, "Claude Code");
   return { stats, tsMs };
 }
 
@@ -148,23 +166,13 @@ export function aggregateCodex(
   const tsMs: number[] = [];
   let matched = false;
   for (const text of contents) {
-    const lines = text.split("\n").filter((l) => l.trim());
-    if (lines.length === 0) continue;
     let cwd: string | undefined;
     let lastTotals: Record<string, number> | undefined;
     const sessionTs: number[] = [];
-    for (const line of lines) {
-      let o: Record<string, unknown>;
-      try {
-        o = JSON.parse(line);
-      } catch {
-        continue;
-      }
+    for (const o of parseJsonLines(text)) {
       const payload = o.payload as Record<string, unknown> | undefined;
-      if (o.type === "session_meta" && payload && typeof payload.cwd === "string")
-        cwd = payload.cwd;
+      if (o.type === "session_meta" && typeof payload?.cwd === "string") cwd = payload.cwd;
       pushIsoTs(sessionTs, o.timestamp);
-      // token_count events carry the cumulative total_token_usage for the session.
       if (payload?.type === "token_count") {
         const info = payload.info as Record<string, unknown> | undefined;
         const totals = info?.total_token_usage as Record<string, number> | undefined;
@@ -179,9 +187,7 @@ export function aggregateCodex(
       (lastTotals.output_tokens ?? 0) + (lastTotals.reasoning_output_tokens ?? 0);
     stats.cacheRead += lastTotals.cached_input_tokens ?? 0;
   }
-  stats.totalTokens =
-    stats.inputTokens + stats.outputTokens + stats.cacheCreation + stats.cacheRead;
-  if (matched && stats.totalTokens > 0) stats.agents.push("Codex");
+  finalize(stats, new Set(), "Codex", matched);
   return { stats, tsMs };
 }
 
@@ -203,25 +209,19 @@ export async function geminiProjectDirs(
     };
     const slug = reg.projects?.[repoPath];
     if (typeof slug === "string" && slug) candidates.add(join(tmpRoot, slug));
-  } catch {
-    // projects.json missing or unreadable
-  }
+  } catch {}
   try {
     const glob = new Bun.Glob("*/.project_root");
     for await (const rel of glob.scan({ cwd: tmpRoot, onlyFiles: true, dot: true })) {
-      const rootText = (await Bun.file(join(tmpRoot, rel)).text()).trim();
-      if (rootText === repoPath) candidates.add(join(tmpRoot, dirname(rel)));
+      if ((await Bun.file(join(tmpRoot, rel)).text()).trim() === repoPath)
+        candidates.add(join(tmpRoot, dirname(rel)));
     }
-  } catch {
-    // tmp directory missing
-  }
+  } catch {}
   const existing: string[] = [];
   for (const dir of candidates) {
     try {
       if ((await stat(dir)).isDirectory()) existing.push(dir);
-    } catch {
-      // candidate absent
-    }
+    } catch {}
   }
   return existing;
 }
@@ -254,24 +254,18 @@ export function aggregateGemini(
   for (const raw of contents) {
     const trimmed = raw.trim();
     if (!trimmed) continue;
-
-    // Legacy single-JSON format: { projectHash, messages: [...] }
     let parsedWhole: Record<string, unknown> | undefined;
     try {
-      const candidate = JSON.parse(trimmed);
-      if (candidate && typeof candidate === "object" && Array.isArray(candidate.messages))
-        parsedWhole = candidate as Record<string, unknown>;
-    } catch {
-      // multi-line JSONL — parse line by line below
-    }
+      const c = JSON.parse(trimmed);
+      if (c && typeof c === "object" && Array.isArray(c.messages)) parsedWhole = c;
+    } catch {}
     if (parsedWhole) {
       if (
         expectedProjectHash &&
         typeof parsedWhole.projectHash === "string" &&
         parsedWhole.projectHash !== expectedProjectHash
-      ) {
+      )
         continue;
-      }
       const sessionTs: number[] = [];
       pushIsoTs(sessionTs, parsedWhole.startTime);
       pushIsoTs(sessionTs, parsedWhole.lastUpdated);
@@ -282,22 +276,13 @@ export function aggregateGemini(
       continue;
     }
 
-    // Current JSONL format: metadata header + message snapshots / $patch / $rewindTo
     let sessionHash: string | undefined;
     const sessionTs: number[] = [];
     const messagesMap = new Map<string, Record<string, unknown>>();
-    for (const line of trimmed.split("\n")) {
-      if (!line.trim()) continue;
-      let o: Record<string, unknown>;
-      try {
-        o = JSON.parse(line);
-      } catch {
-        continue;
-      }
+    for (const o of parseJsonLines(trimmed)) {
       pushIsoTs(sessionTs, o.startTime);
       pushIsoTs(sessionTs, o.lastUpdated);
       if (typeof o.projectHash === "string") sessionHash = o.projectHash;
-
       if (typeof o.$rewindTo === "string") {
         let found = false;
         const toDelete: string[] = [];
@@ -305,32 +290,107 @@ export function aggregateGemini(
           if (id === o.$rewindTo) found = true;
           if (found) toDelete.push(id);
         }
-        if (found) {
-          for (const id of toDelete) messagesMap.delete(id);
-        } else {
-          messagesMap.clear();
-        }
+        if (found) for (const id of toDelete) messagesMap.delete(id);
+        else messagesMap.clear();
       } else if (o.$patch && typeof o.$patch === "object") {
         const patch = o.$patch as Record<string, unknown>;
         if (Array.isArray(patch.removeIds)) {
-          for (const id of patch.removeIds) {
-            if (typeof id === "string") messagesMap.delete(id);
-          }
+          for (const id of patch.removeIds) if (typeof id === "string") messagesMap.delete(id);
         }
       } else if (typeof o.type === "string") {
-        const key = typeof o.id === "string" && o.id ? o.id : `__anon_${anonIdx++}`;
-        messagesMap.set(key, o);
+        messagesMap.set(typeof o.id === "string" && o.id ? o.id : `__anon_${anonIdx++}`, o);
       }
     }
     if (expectedProjectHash && sessionHash && sessionHash !== expectedProjectHash) continue;
     for (const msg of messagesMap.values()) applyMessage(msg, sessionTs);
     tsMs.push(...sessionTs);
   }
+  finalize(stats, models, "Gemini CLI");
+  return { stats, tsMs };
+}
 
-  stats.totalTokens =
-    stats.inputTokens + stats.outputTokens + stats.cacheCreation + stats.cacheRead;
-  stats.models = [...models];
-  if (stats.totalTokens > 0) stats.agents.push("Gemini CLI");
+// --- Antigravity transcripts (matched via read-only conversation_summaries.db) ---
+
+interface SqliteDb {
+  query(sql: string): { all(): unknown[] };
+  close(): void;
+}
+
+export async function antigravityConversationIds(
+  dbPath: string,
+  repoPath: string,
+): Promise<string[]> {
+  try {
+    if (!(await stat(dbPath)).isFile()) return [];
+    const { Database } = (await import("bun:sqlite" as string)) as {
+      Database: new (path: string, opts: { readonly: boolean }) => SqliteDb;
+    };
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      const target = normalizeRepoPath(repoPath);
+      const matched = new Set<string>();
+      const edges: Array<[string, string]> = [];
+      const sql =
+        "SELECT conversation_id, workspace_uris, parent_conversation_id FROM conversation_summaries";
+      for (const r of db.query(sql).all() as Array<Record<string, unknown>>) {
+        const id = r.conversation_id;
+        if (typeof id !== "string" || !id) continue;
+        if (typeof r.parent_conversation_id === "string" && r.parent_conversation_id)
+          edges.push([id, r.parent_conversation_id]);
+        if (typeof r.workspace_uris !== "string" || !r.workspace_uris) continue;
+        try {
+          const uris = JSON.parse(r.workspace_uris) as unknown;
+          if (!Array.isArray(uris)) continue;
+          for (const u of uris) {
+            if (typeof u !== "string") continue;
+            const fsPath = u.startsWith("file://") ? fileURLToPath(u) : u;
+            if (normalizeRepoPath(fsPath) === target) matched.add(id);
+          }
+        } catch {}
+      }
+      try {
+        const pSql = "SELECT conversation_id, parent_id FROM conversation_parents";
+        for (const p of db.query(pSql).all() as Array<Record<string, unknown>>) {
+          if (typeof p.conversation_id === "string" && typeof p.parent_id === "string")
+            edges.push([p.conversation_id, p.parent_id]);
+        }
+      } catch {}
+      for (let added = true; added; ) {
+        added = false;
+        for (const [child, parent] of edges) {
+          if (matched.has(parent) && !matched.has(child)) {
+            matched.add(child);
+            added = true;
+          }
+        }
+      }
+      return [...matched];
+    } finally {
+      db.close();
+    }
+  } catch {
+    return [];
+  }
+}
+
+export function aggregateAntigravity(contents: string[]): { stats: UsageStats; tsMs: number[] } {
+  const stats = empty();
+  const tsMs: number[] = [];
+  const models = new Set<string>();
+  for (const text of contents) {
+    for (const o of parseJsonLines(text)) {
+      pushIsoTs(tsMs, o.created_at);
+      if (o.source === "MODEL" && o.type === "PLANNER_RESPONSE") {
+        stats.assistantTurns++;
+        stats.inputTokens += typeof o.input_tokens === "number" ? o.input_tokens : 0;
+        stats.cacheRead += typeof o.cache_read_tokens === "number" ? o.cache_read_tokens : 0;
+        stats.outputTokens += typeof o.output_tokens === "number" ? o.output_tokens : 0;
+        if (Array.isArray(o.tool_calls)) stats.toolCalls += o.tool_calls.length;
+        if (typeof o.model === "string" && o.model) models.add(o.model);
+      }
+    }
+  }
+  finalize(stats, models, "Antigravity");
   return { stats, tsMs };
 }
 
@@ -342,16 +402,7 @@ export function mergeStats(
   const agents = new Set<string>();
   const allTs: number[] = [];
   for (const src of sources) {
-    for (const k of [
-      "inputTokens",
-      "outputTokens",
-      "cacheCreation",
-      "cacheRead",
-      "assistantTurns",
-      "toolCalls",
-    ] as const) {
-      merged[k] += src.stats[k];
-    }
+    for (const k of NUMERIC_KEYS) merged[k] += src.stats[k];
     for (const m of src.stats.models) models.add(m);
     for (const a of src.stats.agents) agents.add(a);
     allTs.push(...src.tsMs);
@@ -365,10 +416,8 @@ export function mergeStats(
   merged.wallSeconds = spans.wallSeconds;
   if (allTs.length > 0) {
     const sorted = [...allTs].sort((x, y) => x - y);
-    const first = sorted[0] as number;
-    const last = sorted[sorted.length - 1] as number;
-    merged.firstDate = new Date(first).toISOString().slice(0, 10);
-    merged.lastDate = new Date(last).toISOString().slice(0, 10);
+    merged.firstDate = new Date(sorted[0] as number).toISOString().slice(0, 10);
+    merged.lastDate = new Date(sorted[sorted.length - 1] as number).toISOString().slice(0, 10);
   }
   return merged;
 }
@@ -387,8 +436,8 @@ export function renderSection(s: UsageStats): string {
     "## 🤖 Built by agents",
     "",
     "This project is built largely by coding agents. The numbers below are this repo's own",
-    "development footprint, read from the local agent logs (Claude Code transcripts and",
-    "Codex rollouts) on the machine that generated this section.",
+    "development footprint, read from the local agent logs (Claude Code, Codex, Gemini CLI, and Antigravity)",
+    "on the machine that generated this section.",
     "",
     "| Metric | Value |",
     "|---|---|",
@@ -411,18 +460,14 @@ export function renderSection(s: UsageStats): string {
 export function replaceSection(readme: string, section: string): string {
   const start = readme.indexOf(START);
   const end = readme.indexOf(END);
-  if (start !== -1 && end !== -1 && end > start) {
+  if (start !== -1 && end !== -1 && end > start)
     return readme.slice(0, start) + section + readme.slice(end + END.length);
-  }
-  // No markers yet — append before the License heading if present, else at the end.
   const licenseIdx = readme.indexOf("\n## License");
-  if (licenseIdx !== -1) {
+  if (licenseIdx !== -1)
     return `${readme.slice(0, licenseIdx)}\n\n${section}\n${readme.slice(licenseIdx)}`;
-  }
   return `${readme.replace(/\s*$/, "")}\n\n${section}\n`;
 }
 
-// Claude encodes a project's log dir by replacing path separators/dots with "-".
 export function claudeProjectDir(repoPath: string): string {
   return repoPath.replace(/[/.]/g, "-");
 }
@@ -430,12 +475,9 @@ export function claudeProjectDir(repoPath: string): string {
 async function readAll(glob: string, cwd: string): Promise<string[]> {
   const out: string[] = [];
   try {
-    for await (const rel of new Bun.Glob(glob).scan({ cwd, onlyFiles: true })) {
+    for await (const rel of new Bun.Glob(glob).scan({ cwd, onlyFiles: true }))
       out.push(await Bun.file(join(cwd, rel)).text());
-    }
-  } catch {
-    // directory missing — return what we have (possibly nothing)
-  }
+  } catch {}
   return out;
 }
 
@@ -443,19 +485,40 @@ async function main(): Promise<void> {
   const repoPath = process.cwd();
   const claudeRoot = join(homedir(), ".claude", "projects", claudeProjectDir(repoPath));
   const codexRoot = join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "sessions");
-
   const claude = aggregateClaude(await readAll("*.jsonl", claudeRoot));
   const codex = aggregateCodex(await readAll("**/rollout-*.jsonl", codexRoot), repoPath);
-  const stats = mergeStats(claude, codex);
+
+  const geminiHome = process.env.GEMINI_CLI_HOME ?? homedir();
+  const geminiDirs = new Set([
+    ...(await geminiProjectDirs(repoPath, join(geminiHome, ".gemini"))),
+    ...(await geminiProjectDirs(repoPath, join(geminiHome, ".cache", ".gemini"))),
+  ]);
+  const geminiFiles: string[] = [];
+  for (const dir of geminiDirs) geminiFiles.push(...(await readAll("chats/**/*.{jsonl,json}", dir)));
+  const gemini = aggregateGemini(geminiFiles, geminiProjectHash(repoPath));
+
+  const agyRoot =
+    process.env.ANTIGRAVITY_APP_DATA_DIR ?? join(homedir(), ".gemini", "antigravity");
+  const agyIds = await antigravityConversationIds(
+    join(agyRoot, "conversation_summaries.db"),
+    repoPath,
+  );
+  const agyFiles: string[] = [];
+  for (const id of agyIds) {
+    try {
+      const p = join(agyRoot, "brain", id, ".system_generated", "logs", "transcript.jsonl");
+      if (await Bun.file(p).exists()) agyFiles.push(await Bun.file(p).text());
+    } catch {}
+  }
+  const antigravity = aggregateAntigravity(agyFiles);
+  const stats = mergeStats(claude, codex, gemini, antigravity);
 
   const readmePath = join(repoPath, "README.md");
   const readme = await Bun.file(readmePath).text();
-
   if (!hasData(stats)) {
     console.log("usage:self — no local agent logs for this repo; README left unchanged.");
     return;
   }
-
   const next = replaceSection(readme, renderSection(stats));
   if (next === readme) {
     console.log("usage:self — README already up to date.");

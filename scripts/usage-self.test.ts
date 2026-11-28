@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -5,12 +6,15 @@ import { join } from "node:path";
 import {
   END,
   START,
+  aggregateAntigravity,
   aggregateClaude,
   aggregateCodex,
   aggregateGemini,
+  antigravityConversationIds,
   geminiProjectDirs,
   geminiProjectHash,
   mergeStats,
+  renderSection,
   replaceSection,
 } from "./usage-self";
 
@@ -331,5 +335,110 @@ describe("Gemini CLI log aggregation & project discovery", () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("Antigravity log aggregation & workspace SQLite discovery", () => {
+  test("aggregateAntigravity sums PLANNER_RESPONSE tokens, turns, tool_calls, and models", () => {
+    const transcript = [
+      JSON.stringify({
+        step_index: 0,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        created_at: "2026-11-28T06:18:14Z",
+        content: "hi",
+      }),
+      JSON.stringify({
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-11-28T06:18:20Z",
+        model: "gemini-4-carbon-medium",
+        input_tokens: 23521,
+        cache_read_tokens: 10000,
+        output_tokens: 503,
+        tool_calls: [{ name: "read_file" }, { name: "edit_file" }],
+      }),
+      JSON.stringify({
+        step_index: 2,
+        source: "MODEL",
+        type: "GENERIC",
+        created_at: "2026-11-28T06:18:23Z",
+        content: "OK",
+      }),
+    ].join("\n");
+
+    const { stats, tsMs } = aggregateAntigravity([transcript]);
+    expect(stats.inputTokens).toBe(23521);
+    expect(stats.cacheRead).toBe(10000);
+    expect(stats.outputTokens).toBe(503);
+    expect(stats.totalTokens).toBe(34024);
+    expect(stats.assistantTurns).toBe(1);
+    expect(stats.toolCalls).toBe(2);
+    expect(stats.models).toEqual(["gemini-4-carbon-medium"]);
+    expect(stats.agents).toEqual(["Antigravity"]);
+    expect(tsMs.length).toBe(3);
+  });
+
+  test("antigravityConversationIds decodes file:// URIs, walks child subagents, and fails open", async () => {
+    const root = await mkdtemp(join(tmpdir(), "bba-agy-"));
+    try {
+      const dbPath = join(root, "conversation_summaries.db");
+      const db = new Database(dbPath);
+      db.run(`
+        CREATE TABLE conversation_summaries (
+          conversation_id text PRIMARY KEY,
+          workspace_uris text NOT NULL,
+          parent_conversation_id text NOT NULL DEFAULT ""
+        );
+      `);
+      db.run(`
+        CREATE TABLE conversation_parents (
+          conversation_id TEXT PRIMARY KEY,
+          parent_id TEXT NOT NULL
+        );
+      `);
+      db.run(
+        `INSERT INTO conversation_summaries VALUES
+          ('root-1', '["file:///tmp/my%20repo/"]', ''),
+          ('child-1', '[]', 'root-1'),
+          ('grandchild-1', '[]', ''),
+          ('other-1', '["file:///tmp/other"]', '');`,
+      );
+      db.run(`INSERT INTO conversation_parents VALUES ('grandchild-1', 'child-1');`);
+      db.close();
+
+      const ids = await antigravityConversationIds(dbPath, "/tmp/my repo");
+      expect(ids.sort()).toEqual(["child-1", "grandchild-1", "root-1"]);
+
+      // Missing DB returns [] cleanly
+      expect(await antigravityConversationIds(join(root, "missing.db"), "/tmp/my repo")).toEqual([]);
+
+      // Corrupt / non-SQLite bytes return [] cleanly
+      const corruptPath = join(root, "corrupt.db");
+      await writeFile(corruptPath, "not a sqlite database");
+      expect(await antigravityConversationIds(corruptPath, "/tmp/my repo")).toEqual([]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("renderSection names all four supported agents", () => {
+    const rendered = renderSection({
+      totalTokens: 1000,
+      inputTokens: 500,
+      outputTokens: 500,
+      cacheCreation: 0,
+      cacheRead: 0,
+      activeSeconds: 60,
+      wallSeconds: 60,
+      assistantTurns: 1,
+      toolCalls: 1,
+      models: ["gemini-4-carbon-medium"],
+      agents: ["Antigravity"],
+      firstDate: "2026-11-28",
+      lastDate: "2026-11-28",
+    });
+    expect(rendered).toContain("(Claude Code, Codex, Gemini CLI, and Antigravity)");
   });
 });
